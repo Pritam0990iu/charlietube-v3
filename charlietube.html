@@ -382,6 +382,8 @@ body.ctl .gbar{opacity:1;pointer-events:auto}
 .gn{font-weight:600;word-break:break-word}
 .gm{color:#aaa;font-size:.78rem}
 #gallist p{color:#aaa}
+.addvidbtn{position:fixed;left:14px;bottom:86px;z-index:900;height:44px;padding:0 16px;border-radius:999px;background:var(--p);color:#fff;font-weight:700;border:0;box-shadow:0 4px 14px rgba(0,0,0,.4)}
+.addvidbtn[hidden]{display:none}
 </style>
 </head>
 <body>
@@ -983,6 +985,43 @@ setInterval(()=>{
  if(OP.ab&&OP.ab.b!=null&&v.currentTime>=OP.ab.b)v.currentTime=OP.ab.a;
  setRowIcons();
 },250);
+/* Add video: the user picks a phone video, it is added to the feed. Playing it opens the native player. */
+async function addDeviceVideo(){
+ const NP=window.Capacitor&&Capacitor.Plugins&&Capacitor.Plugins.NativePlayer;
+ if(!NP)return;
+ if(!OFF){toast('Turn on Offline mode to add phone videos');return}
+ try{
+  const r=await NP.pickVideo();
+  if(S.videos.some(x=>x.dev&&x.vid===r.uri)){toast('Already in the feed');return}
+  TH[r.uri]=devThumb(r.name);
+  S.videos.unshift({id:'dev_'+uid(),vid:r.uri,title:r.name,dev:true,dur:0,fav:false,wl:false,plays:0,added:Date.now(),hist:[]});
+  save();render();toast('Video added');
+ }catch(e){}
+}
+/* Phone videos are added only by the Add video button. Playing one opens the native player. */
+function devThumb(title){
+ const t=String(title||'Video').replace(/[<&>"]/g,'').slice(0,40);
+ const svg='<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2a2540"/><stop offset="1" stop-color="#0b0a10"/></linearGradient></defs><rect width="640" height="360" fill="url(#g)"/><text x="320" y="190" font-family="sans-serif" font-size="28" fill="#ddd" text-anchor="middle">'+t+'</text></svg>';
+ return 'data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg);
+}
+async function syncDevice(){
+ if(!OFF)return;
+ const NP=window.Capacitor&&Capacitor.Plugins&&Capacitor.Plugins.NativePlayer;
+ if(!NP)return;
+ try{
+  const r=await NP.listVideos();
+  const list=(r&&r.videos)||[];
+  let added=0;
+  for(const v of list){
+   if(S.videos.some(x=>x.dev&&x.vid===v.uri))continue;
+   const title=v.title||v.name||'Video';
+   TH[v.uri]=devThumb(title);
+   S.videos.unshift({id:'dev_'+uid(),vid:v.uri,title:title,dev:true,dur:Math.round((v.duration||0)/1000),fav:false,wl:false,plays:0,added:Date.now(),hist:[]});
+   added++;
+  }
+  if(added){save();render()}
+ }catch(e){}
+}
 /* Gallery: all videos on the phone, loaded from MediaStore. Tap one to play it in the native player. */
 let GAL=[];
 function galDur(ms){const t=Math.round((ms||0)/1000);const h=Math.floor(t/3600),m=Math.floor(t%3600/60),x=t%60;const p=n=>String(n).padStart(2,'0');return h?h+':'+p(m)+':'+p(x):m+':'+p(x)}
@@ -1044,9 +1083,8 @@ async function nativeSetup(){
   ln.addListener('localNotificationActionPerformed',e=>{const id=e.notification&&e.notification.extra&&e.notification.extra.vid;if(id&&S.videos.some(v=>v.id===id))play(id)});
   scheduleReminders();
   const NP=window.Capacitor&&Capacitor.Plugins&&Capacitor.Plugins.NativePlayer;
-  const nb=$('#natbtn');
-  if(NP&&nb){nb.hidden=false;nb.onclick=()=>{NP.pickAndPlay().catch(()=>{})}}
-  if(NP){const gb=$('#galbtn');if(gb){gb.hidden=false;gb.onclick=()=>{$('#galpanel').classList.add('show');loadGallery()}}loadGallery()}
+  const addb=$('#addvidbtn');
+  if(NP&&addb){addb.hidden=false;addb.onclick=()=>addDeviceVideo()}
   const AP=window.Capacitor&&Capacitor.Plugins&&Capacitor.Plugins.App;
   if(AP){AP.addListener('backButton',()=>{
    if(R.open){closeReels();return}
@@ -1166,6 +1204,7 @@ function renderStage(){
 }
 function play(id){
  const v=S.videos.find(x=>x.id===id);if(!v)return;
+  if(v.dev){const NP=window.Capacitor&&Capacitor.Plugins&&Capacitor.Plugins.NativePlayer;if(NP)NP.playUri({uri:v.vid,name:v.title}).catch(()=>{});return}
  $('#unp').hidden=true;if(ui.view!=='watch')ui.played=new Set();ui.queue=ui.queue.filter(x=>x!==id);ui.played.add(id);bgUnlock();v.plays=(v.plays||0)+1;ui.cur=id;S.hist=[{id,t:Date.now()},...S.hist.filter(h=>h.id!==id)].slice(0,50);save();
  if(ui.view==='watch'){render();scrollTo({top:0,behavior:'smooth'})}else{ui.ctx=ui.view==='subject'?ui.subj:null;const sc=wScope();ui.wcat=(v.cats||[]).find(cid=>sc.some(c=>c.id===cid))||'all';go('watch')}
 }
@@ -2247,8 +2286,6 @@ buildNav();render();
 checkLink();
 nativeSetup();
 </script>
-<button class="natbtn" id="natbtn" hidden>▶ Native player</button>
-<button class="galbtn" id="galbtn" hidden>🎬 Gallery</button>
-<div class="galpanel" id="galpanel"><div class="galhead"><span>Gallery</span><button id="galclose" aria-label="Close">✕</button></div><input id="galsearch" placeholder="Search videos" /><div id="gallist"></div></div>
+<button class="addvidbtn" id="addvidbtn" hidden>+ Add video</button>
 </body>
 </html>
