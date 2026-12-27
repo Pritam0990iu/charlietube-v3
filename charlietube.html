@@ -1083,8 +1083,7 @@ async function nativeSetup(){
   ln.addListener('localNotificationActionPerformed',e=>{const id=e.notification&&e.notification.extra&&e.notification.extra.vid;if(id&&S.videos.some(v=>v.id===id))play(id)});
   scheduleReminders();
   const NP=window.Capacitor&&Capacitor.Plugins&&Capacitor.Plugins.NativePlayer;
-  const addb=$('#addvidbtn');
-  if(NP&&addb){addb.hidden=false;addb.onclick=()=>addDeviceVideo()}
+
   const AP=window.Capacitor&&Capacitor.Plugins&&Capacitor.Plugins.App;
   if(AP){AP.addListener('backButton',()=>{
    if(R.open){closeReels();return}
@@ -2286,6 +2285,5 @@ buildNav();render();
 checkLink();
 nativeSetup();
 </script>
-<button class="addvidbtn" id="addvidbtn" hidden>+ Add video</button>
 </body>
 </html>
