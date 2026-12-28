@@ -66,13 +66,26 @@ jobs:
           cat > $D/MainActivity.java << 'EOF'
           package com.charlie.tube;
 
+          import android.content.ComponentName;
+          import android.graphics.Color;
           import android.os.Build;
           import android.os.Bundle;
           import android.view.View;
+          import android.view.ViewGroup;
           import android.view.WindowManager;
+          import android.widget.FrameLayout;
+          import androidx.media3.session.MediaController;
+          import androidx.media3.session.SessionToken;
+          import androidx.media3.ui.AspectRatioFrameLayout;
+          import androidx.media3.ui.PlayerView;
           import com.getcapacitor.BridgeActivity;
+          import com.google.common.util.concurrent.ListenableFuture;
+          import com.google.common.util.concurrent.MoreExecutors;
 
           public class MainActivity extends BridgeActivity {
+            public static MediaController controller;
+            public static PlayerView nativeView;
+
             @Override
             public void onCreate(Bundle savedInstanceState) {
               registerPlugin(NativePlayerPlugin.class);
@@ -83,6 +96,29 @@ jobs:
               }
               hideBars();
               requestStartupPermissions();
+              setupNativeLayer();
+            }
+
+            private void setupNativeLayer() {
+              ViewGroup content = findViewById(android.R.id.content);
+              nativeView = new PlayerView(this);
+              nativeView.setUseController(false);
+              nativeView.setResizeMode(AspectRatioFrameLayout.RESIZE_MODE_FIT);
+              nativeView.setVisibility(View.GONE);
+              content.addView(nativeView, 0, new FrameLayout.LayoutParams(0, 0));
+              content.setBackgroundColor(Color.parseColor("#0c0b10"));
+              if (getBridge() != null && getBridge().getWebView() != null) {
+                getBridge().getWebView().setBackgroundColor(Color.TRANSPARENT);
+              }
+              SessionToken token = new SessionToken(this, new ComponentName(this, PlaybackService.class));
+              ListenableFuture<MediaController> f = new MediaController.Builder(this, token).buildAsync();
+              f.addListener(() -> {
+                try {
+                  controller = f.get();
+                  nativeView.setPlayer(controller);
+                } catch (Exception e) {
+                }
+              }, MoreExecutors.directExecutor());
             }
 
             private void requestStartupPermissions() {
@@ -136,6 +172,10 @@ jobs:
           import androidx.activity.result.ActivityResult;
           import com.getcapacitor.JSArray;
           import com.getcapacitor.JSObject;
+          import androidx.media3.common.C;
+          import androidx.media3.common.Player;
+          import androidx.media3.common.MimeTypes;
+          import androidx.media3.ui.AspectRatioFrameLayout;
           import com.getcapacitor.Plugin;
           import com.getcapacitor.PluginCall;
           import com.getcapacitor.PluginMethod;
@@ -145,6 +185,13 @@ jobs:
           import java.io.FileOutputStream;
           import java.io.OutputStream;
           import java.nio.charset.StandardCharsets;
+          import android.view.View;
+          import android.widget.FrameLayout;
+          import androidx.media3.common.MediaItem;
+          import androidx.media3.common.MediaMetadata;
+          import androidx.media3.common.PlaybackParameters;
+          import androidx.media3.session.MediaController;
+          import androidx.media3.ui.PlayerView;
 
           @CapacitorPlugin(name = "NativePlayer")
           public class NativePlayerPlugin extends Plugin {
@@ -283,33 +330,198 @@ jobs:
               Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
               i.addCategory(Intent.CATEGORY_OPENABLE);
               i.setType("video/*");
+              i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
               startActivityForResult(call, i, "addResult");
             }
 
             @ActivityCallback
             private void addResult(PluginCall call, ActivityResult result) {
               if (call == null) return;
-              if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null || result.getData().getData() == null) {
+              if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null) {
                 call.reject("cancelled");
                 return;
               }
-              Uri uri = result.getData().getData();
-              try {
-                getContext().getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-              } catch (Exception e) {
-              }
-              String name = "Video";
-              try (Cursor c = getContext().getContentResolver().query(uri, null, null, null, null)) {
-                if (c != null && c.moveToFirst()) {
-                  int idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
-                  if (idx >= 0) name = c.getString(idx);
+              java.util.List<Uri> uris = new java.util.ArrayList<>();
+              Intent data = result.getData();
+              if (data.getClipData() != null) {
+                for (int k = 0; k < data.getClipData().getItemCount(); k++) {
+                  Uri u = data.getClipData().getItemAt(k).getUri();
+                  if (u != null) uris.add(u);
                 }
-              } catch (Exception e) {
+              } else if (data.getData() != null) {
+                uris.add(data.getData());
+              }
+              if (uris.isEmpty()) {
+                call.reject("cancelled");
+                return;
+              }
+              JSArray items = new JSArray();
+              for (Uri uri : uris) {
+                try {
+                  getContext().getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                } catch (Exception e) {
+                }
+                String name = "Video";
+                try (Cursor c = getContext().getContentResolver().query(uri, null, null, null, null)) {
+                  if (c != null && c.moveToFirst()) {
+                    int idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                    if (idx >= 0) name = c.getString(idx);
+                  }
+                } catch (Exception e) {
+                }
+                JSObject it = new JSObject();
+                it.put("uri", uri.toString());
+                it.put("name", name);
+                items.put(it);
               }
               JSObject r = new JSObject();
-              r.put("uri", uri.toString());
-              r.put("name", name);
+              r.put("items", items);
               call.resolve(r);
+            }
+
+            @PluginMethod
+            public void playNative(PluginCall call) {
+              String uri = call.getString("uri", "");
+              String name = call.getString("name", "Video");
+              if (uri.isEmpty()) {
+                call.reject("no uri");
+                return;
+              }
+              getActivity().runOnUiThread(() -> {
+                MediaController c = MainActivity.controller;
+                PlayerView v = MainActivity.nativeView;
+                if (c == null || v == null) return;
+                MediaMetadata meta = new MediaMetadata.Builder().setTitle(name).build();
+                c.setMediaItem(new MediaItem.Builder().setUri(Uri.parse(uri)).setMediaMetadata(meta).build());
+                c.prepare();
+                c.play();
+                v.setPlayer(c);
+                v.setVisibility(View.VISIBLE);
+              });
+              call.resolve();
+            }
+
+            @PluginMethod
+            public void setRect(PluginCall call) {
+              double x = call.getDouble("x", 0.0);
+              double y = call.getDouble("y", 0.0);
+              double w = call.getDouble("w", 0.0);
+              double h = call.getDouble("h", 0.0);
+              getActivity().runOnUiThread(() -> {
+                PlayerView v = MainActivity.nativeView;
+                if (v == null) return;
+                float d = getContext().getResources().getDisplayMetrics().density;
+                FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams((int) (w * d), (int) (h * d));
+                lp.leftMargin = (int) (x * d);
+                lp.topMargin = (int) (y * d);
+                v.setLayoutParams(lp);
+              });
+              call.resolve();
+            }
+
+            @PluginMethod
+            public void hideNative(PluginCall call) {
+              getActivity().runOnUiThread(() -> {
+                PlayerView v = MainActivity.nativeView;
+                if (v != null) v.setVisibility(View.GONE);
+              });
+              call.resolve();
+            }
+
+            @PluginMethod
+            public void control(PluginCall call) {
+              String cmd = call.getString("cmd", "");
+              double value = call.getDouble("value", 0.0);
+              getActivity().runOnUiThread(() -> {
+                MediaController c = MainActivity.controller;
+                if (c == null) return;
+                if (cmd.equals("play")) c.play();
+                else if (cmd.equals("pause")) c.pause();
+                else if (cmd.equals("seek")) c.seekTo((long) value);
+                else if (cmd.equals("speed")) c.setPlaybackParameters(new PlaybackParameters((float) value));
+                else if (cmd.equals("mute")) c.setVolume(value == 1 ? 0f : 1f);
+                else if (cmd.equals("hdr")) {
+                  PlaybackService.setHdr(value == 1);
+                }
+                else if (cmd.equals("mirror")) {
+                  PlayerView pv = MainActivity.nativeView;
+                  if (pv != null) pv.setScaleX(value == 1 ? -1f : 1f);
+                }
+                else if (cmd.equals("loop")) {
+                  c.setRepeatMode(value == 1 ? Player.REPEAT_MODE_ONE : Player.REPEAT_MODE_OFF);
+                }
+                else if (cmd.equals("cc")) {
+                  c.setTrackSelectionParameters(c.getTrackSelectionParameters().buildUpon()
+                      .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, value == 0).build());
+                }
+                else if (cmd.equals("video")) {
+                  PlayerView pv = MainActivity.nativeView;
+                  if (pv != null) pv.setAlpha(value == 1 ? 1f : 0f);
+                }
+                else if (cmd.equals("size")) {
+                  PlayerView pv = MainActivity.nativeView;
+                  if (pv != null) {
+                    int mode = AspectRatioFrameLayout.RESIZE_MODE_FIT;
+                    if (value == 2) mode = AspectRatioFrameLayout.RESIZE_MODE_FILL;
+                    if (value == 6) mode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM;
+                    pv.setResizeMode(mode);
+                  }
+                }
+                else if (cmd.equals("pip") && Build.VERSION.SDK_INT >= 26) {
+                  getActivity().enterPictureInPictureMode(new android.app.PictureInPictureParams.Builder().build());
+                }
+              });
+              call.resolve();
+            }
+
+            @PluginMethod
+            public void state(PluginCall call) {
+              MediaController c = MainActivity.controller;
+              JSObject r = new JSObject();
+              if (c != null) {
+                long d = c.getDuration();
+                r.put("pos", c.getCurrentPosition());
+                r.put("dur", d > 0 ? d : 0);
+                r.put("playing", c.isPlaying());
+              } else {
+                r.put("pos", 0);
+                r.put("dur", 0);
+                r.put("playing", false);
+              }
+              call.resolve(r);
+            }
+
+            @PluginMethod
+            public void setSubtitle(PluginCall call) {
+              String vtt = call.getString("vtt", "");
+              getActivity().runOnUiThread(() -> {
+                MediaController c = MainActivity.controller;
+                if (c == null || c.getCurrentMediaItem() == null) return;
+                try {
+                  java.io.File f = new java.io.File(getContext().getCacheDir(), "native-sub.vtt");
+                  try (FileOutputStream fo = new FileOutputStream(f)) {
+                    fo.write(vtt.getBytes(StandardCharsets.UTF_8));
+                  }
+                  java.util.List<MediaItem.SubtitleConfiguration> subs = new java.util.ArrayList<>();
+                  if (!vtt.isEmpty()) {
+                    subs.add(new MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(f))
+                        .setMimeType(MimeTypes.TEXT_VTT)
+                        .setLanguage("und")
+                        .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                        .build());
+                  }
+                  MediaItem cur = c.getCurrentMediaItem();
+                  MediaItem ni = cur.buildUpon().setSubtitleConfigurations(subs).build();
+                  long pos = c.getCurrentPosition();
+                  boolean play = c.getPlayWhenReady();
+                  c.setMediaItem(ni, false);
+                  c.prepare();
+                  c.seekTo(pos);
+                  c.setPlayWhenReady(play);
+                } catch (Exception e) {
+                }
+              });
+              call.resolve();
             }
           }
           EOF
@@ -317,13 +529,28 @@ jobs:
           package com.charlie.tube;
 
           import androidx.annotation.Nullable;
+          import androidx.media3.common.Effect;
+          import androidx.media3.effect.Contrast;
+          import androidx.media3.effect.HslAdjustment;
           import androidx.media3.exoplayer.DefaultRenderersFactory;
+          import java.util.ArrayList;
           import androidx.media3.exoplayer.ExoPlayer;
           import androidx.media3.session.MediaSession;
           import androidx.media3.session.MediaSessionService;
 
           public class PlaybackService extends MediaSessionService {
             private MediaSession session;
+            public static ExoPlayer exo;
+
+            public static void setHdr(boolean on) {
+              if (exo == null) return;
+              java.util.List<Effect> list = new ArrayList<>();
+              if (on) {
+                list.add(new Contrast(0.12f));
+                list.add(new HslAdjustment.Builder().adjustSaturation(20f).build());
+              }
+              exo.setVideoEffects(list);
+            }
 
             @Override
             public void onCreate() {
@@ -332,6 +559,7 @@ jobs:
                   .setEnableDecoderFallback(true)
                   .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON);
               ExoPlayer player = new ExoPlayer.Builder(this, rf).build();
+              exo = player;
               session = new MediaSession.Builder(this, player).build();
             }
 
@@ -604,7 +832,7 @@ jobs:
           g = 'android/app/build.gradle'
           s = open(g, encoding='utf-8').read()
           if 'media3-session' not in s:
-              s = s.replace('dependencies {', 'dependencies {\n    implementation "androidx.media3:media3-exoplayer:1.4.1"\n    implementation "androidx.media3:media3-ui:1.4.1"\n    implementation "androidx.media3:media3-session:1.4.1"', 1)
+              s = s.replace('dependencies {', 'dependencies {\n    implementation "androidx.media3:media3-exoplayer:1.4.1"\n    implementation "androidx.media3:media3-ui:1.4.1"\n    implementation "androidx.media3:media3-session:1.4.1"\n    implementation "androidx.media3:media3-effect:1.4.1"', 1)
               open(g, 'w', encoding='utf-8').write(s)
           m = 'android/app/src/main/AndroidManifest.xml'
           t = open(m, encoding='utf-8').read()
