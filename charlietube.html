@@ -1046,7 +1046,7 @@ setInterval(()=>{
 /* Add video: the user picks a phone video, it is added to the feed. Playing it opens the native player. */
 async function addDeviceVideo(){
  const NP=window.Capacitor&&Capacitor.Plugins&&Capacitor.Plugins.NativePlayer;
- if(!NP)return;
+ if(!NP){toast('Native player is missing. Please install the latest APK.');return}
  if(!OFF){toast('Turn on Offline mode to add phone videos');return}
  try{
   const r=await NP.pickVideo();
@@ -1058,7 +1058,7 @@ async function addDeviceVideo(){
    added++;
   }
   if(added){save();render();toast('Added '+added+' video'+(added>1?'s':''))}
- }catch(e){}
+ }catch(e){if(e&&e.message!=='cancelled')toast('Add failed: '+((e&&e.message)||e))}
 }
 /* Phone videos are added only by the Add video button. Playing one opens the native player. */
 function devThumb(title){
